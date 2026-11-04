@@ -1,6 +1,9 @@
 // The types each typed field offers in the editor (Phase 2.9). A configured type outside these
 // fails clearly before anything is evaluated or requested.
 const TYPES = {
+    host: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
+    model: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
+    promptTemplate: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
     inputProperty: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
     outputProperty: ['msg', 'flow', 'global'],
 };
@@ -19,8 +22,11 @@ module.exports = function (RED) {
         RED.nodes.createNode(this, config);
         this.name = config.name;
         this.host = config.host;
+        this.hostType = config.hostType || 'str';
         this.model = config.model;
+        this.modelType = config.modelType || 'str';
         this.promptTemplate = config.promptTemplate;
+        this.promptTemplateType = config.promptTemplateType || 'str';
         this.inputProperty = config.inputProperty;
         this.inputPropertyType = config.inputPropertyType || 'msg';
         this.outputProperty = config.outputProperty;
@@ -53,6 +59,17 @@ module.exports = function (RED) {
             try {
                 if (!node.host) throw createError('Ollama host is missing', 'HOST_MISSING');
                 if (!node.model) throw createError('Ollama model is missing', 'MODEL_MISSING');
+                for (const field of ['host', 'model', 'promptTemplate']) {
+                    if (
+                        (field !== 'promptTemplate' || node[field]) &&
+                        !TYPES[field].includes(node[`${field}Type`])
+                    ) {
+                        throw createError(
+                            `Unsupported ${field} type: ${node[`${field}Type`]}`,
+                            'INVALID_CONFIGURATION',
+                        );
+                    }
+                }
                 if (!TYPES.inputProperty.includes(node.inputPropertyType)) {
                     throw createError(
                         `Input data type '${node.inputPropertyType}' is not supported`,
@@ -71,17 +88,30 @@ module.exports = function (RED) {
                     msg,
                 );
 
-                const finalPrompt = node.promptTemplate
-                    ? `${node.promptTemplate}\n\n${inputData}`
+                const host = await node.getTypedProperty(node.host, node.hostType, msg);
+                const model = await node.getTypedProperty(node.model, node.modelType, msg);
+                const instructions = node.promptTemplate
+                    ? await node.getTypedProperty(node.promptTemplate, node.promptTemplateType, msg)
+                    : '';
+                if (closing) {
+                    if (done) done();
+                    return;
+                }
+                if (typeof host !== 'string' || !host.trim())
+                    throw createError('Ollama host is missing', 'HOST_MISSING');
+                if (typeof model !== 'string' || !model.trim())
+                    throw createError('Ollama model is missing', 'MODEL_MISSING');
+                const finalPrompt = instructions
+                    ? `${instructions}\n\n${inputData}`
                     : String(inputData);
 
-                const response = await fetch(`${node.host}/api/generate`, {
+                const response = await fetch(`${host.replace(/\/+$/, '')}/api/generate`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                     },
                     body: JSON.stringify({
-                        model: node.model,
+                        model,
                         prompt: finalPrompt,
                         stream: false,
                     }),

@@ -11,7 +11,7 @@ This package was generated from [node-red-contrib-template](https://github.com/F
 - Connects to a local or remote Ollama API endpoint
 - Supports configurable Ollama models
 - Reads input from a configurable `msg`, `flow`, `global`, string, JSONata, or environment property
-- Optional prompt prefix (the editor's **System Prompt** / prompt template)
+- Optional typed **Instructions** (a prompt prefix, not a separate system role)
 - Writes the model response to a configurable `msg`, `flow`, or `global` output property
 - Uses Ollama's `/api/generate` endpoint with non-streaming responses
 - Aborts tracked requests when the node closes
@@ -87,7 +87,7 @@ codellama
 
 The model must be installed in Ollama before the node can use it.
 
-### Input Data
+### Source
 
 The input property containing the data to send to Ollama.
 
@@ -106,21 +106,21 @@ Supported typed input sources:
 - `jsonata`
 - `env`
 
-### System Prompt
+### Instructions
 
-Optional literal instruction text prepended to the input data. This is an ordinary prompt prefix, not Ollama's separate `system` field or a Chat Completions system message.
+Optional typed instruction text prepended to the input data. This is an ordinary prompt prefix, not Ollama's separate `system` field or a Chat Completions system message.
 
 The final prompt is built as:
 
 ```text
-<System Prompt>
+<Instructions>
 
-<Input Data>
+<Source>
 ```
 
 If no system prompt is configured, only the input data is sent.
 
-### Output To
+### Target
 
 The `msg`, `flow`, or `global` property where the response is written. Only these writable types are supported; the node still forwards the incoming message when the result is stored in context.
 
@@ -132,14 +132,17 @@ msg.payload
 
 ## Typed Fields and Compatibility
 
-The editor offers these types in this order; both fields are checked on every input after the existing host/model checks and before typed evaluation or a request.
+All configured type tags are checked before evaluation or a request. Host, Model and Instructions resolve per message, just like Source.
 
-| Field            | Offered types                                    | New-node value / type |
-| ---------------- | ------------------------------------------------ | --------------------- |
-| `inputProperty`  | `msg`, `flow`, `global`, `str`, `jsonata`, `env` | `payload` / `msg`     |
-| `outputProperty` | `msg`, `flow`, `global`                          | `payload` / `msg`     |
+| Field                           | Offered types                                    | New-node value / type            |
+| ------------------------------- | ------------------------------------------------ | -------------------------------- |
+| `host`                          | `msg`, `flow`, `global`, `str`, `jsonata`, `env` | `http://localhost:11434` / `str` |
+| `model`                         | `msg`, `flow`, `global`, `str`, `jsonata`, `env` | `llama3` / `str`                 |
+| `promptTemplate` (Instructions) | `msg`, `flow`, `global`, `str`, `jsonata`, `env` | empty / `str`                    |
+| `inputProperty` (Source)        | `msg`, `flow`, `global`, `str`, `jsonata`, `env` | `payload` / `msg`                |
+| `outputProperty` (Target)       | `msg`, `flow`, `global`                          | `payload` / `msg`                |
 
-The offered types and saved field names are unchanged. Missing or falsy type tags still fall back to `msg`; this does not fill in missing property names. An absent/falsy input expression resolves to an empty string, and a missing output name remains a setter error after a successful response. Configure both names explicitly rather than treating editor defaults as a runtime migration.
+Saved field names are unchanged. Legacy host/model/promptTemplate values default to literal strings. Missing or falsy Source/Target type tags still fall back to `msg`; this does not fill in missing property names. An absent/falsy input expression resolves to an empty string, and a missing output name remains a setter error after a successful response. Configure both names explicitly rather than treating editor defaults as a runtime migration.
 
 An unsupported input tag reports `INVALID_CONFIGURATION` with `Input data type '<type>' is not supported`. An unsupported output tag retains the uncoded `Unsupported target property type: <type>` message, now before input evaluation or a request. Imported or hand-edited flows using unadvertised types may now be rejected; other value, prompt and response handling is unchanged.
 
@@ -193,6 +196,10 @@ msg.ai = 'Generated response text';
 return msg;
 ```
 
+## Importable examples
+
+See [examples](examples/README.md) for the three ready-to-import flows and their prerequisites. Automated example tests use a disposable local HTTP server, not a real Ollama model.
+
 ## Example Flow Usage
 
 ### Basic prompt
@@ -201,8 +208,8 @@ Configure the node with:
 
 - **Host**: `http://localhost:11434`
 - **Model**: `llama3`
-- **Input Data**: `msg.payload`
-- **Output To**: `msg.payload`
+- **Source**: `msg.payload`
+- **Target**: `msg.payload`
 
 Inject:
 
@@ -219,7 +226,7 @@ msg.payload;
 
 ### Extract structured information
 
-Configure **System Prompt**:
+Configure **Instructions**:
 
 ```text
 Extract the company name, contact person, and email address from the text. Return JSON only.
@@ -241,7 +248,7 @@ Inject (text in msg.payload) → Ollama → Debug (msg.answer)
 Catch (scoped to Ollama) → error-handling flow
 ```
 
-Configure **Input Data** as `msg.payload` and **Output To** as `msg.answer`, and select your Ollama host and an installed model. Inject `Explain Node-RED in one sentence.` The original `msg.payload` remains available; a normal response is a string at `msg.answer`.
+Configure **Source** as `msg.payload` and **Target** as `msg.answer`, and select your Ollama host and an installed model. Inject `Explain Node-RED in one sentence.` The original `msg.payload` remains available; a normal response is a string at `msg.answer`.
 
 This text-in/text-out pattern also works with the OpenAI V1 Compatible and Azure Foundry nodes, but their request formats and metadata differ. Ollama uses `prompt`; OpenAI uses Chat Completions `messages`; Foundry uses Responses `input`. Do not pass one provider's history/tool response object to another without explicitly adapting it. These nodes do not automatically execute tools or maintain a conversation.
 
@@ -277,7 +284,7 @@ Failures report through Node-RED Catch handling rather than a success output. Ex
 
 - `HOST_MISSING` — host is missing.
 - `MODEL_MISSING` — model is missing.
-- `INVALID_CONFIGURATION` — the active input type tag is not offered by the editor.
+- `INVALID_CONFIGURATION` — an active value type is not offered.
 - `HTTP_ERROR` — Ollama returned a non-2xx status; `msg.error.cause.status` contains the HTTP status and the message remains `API error: <statusText>`.
 
 Network, JSON-parsing and typed-property errors retain their original errors and may have no code. Status text uses the error message, not the new code. Treat model output and provider error content as untrusted, and redact sensitive data before forwarding errors or logs. The node has no authentication settings; protect remote Ollama access with appropriate network/transport controls.
@@ -289,6 +296,10 @@ The node displays runtime status in the Node-RED editor:
 - `requesting...` — request is being sent to Ollama
 - `success` — response was received and written to the output property
 - `error` — request failed or Ollama returned an error
+
+## Visual testing
+
+[Playwright visual tests](test/visual/README.md) cover every example and the worker/configuration editor settings. Use `npm run test:visual:install`, then `npm run test:visual:update` to create and review baselines; `npm run test:visual` compares them and `npm run test:visual:ui` opens the interactive runner. These tests use an isolated editor and never deploy the flows. Tests are available in the source checkout, not the published npm package.
 
 ## Troubleshooting
 

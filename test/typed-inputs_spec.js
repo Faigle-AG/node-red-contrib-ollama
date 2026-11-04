@@ -22,6 +22,9 @@ const TARGET = ['msg', 'flow', 'global'];
 // What the editor offers: the types in order, the selected default type, and the saved defaults
 // of the value and of its type field.
 const FIELDS = {
+    host: { types: VALUE, default: 'str', value: 'http://localhost:11434', type: 'str' },
+    model: { types: VALUE, default: 'str', value: 'llama3', type: 'str' },
+    promptTemplate: { types: VALUE, default: 'str', value: '', type: 'str' },
     inputProperty: { types: VALUE, default: 'msg', value: 'payload', type: 'msg' },
     outputProperty: { types: TARGET, default: 'msg', value: 'payload', type: 'msg' },
 };
@@ -263,6 +266,34 @@ describe('typed inputs (Phase 2.9)', function () {
         });
 
         describe('T3 every offered type works', function () {
+            for (const [field, value] of Object.entries({
+                host: 'http://ollama.test',
+                model: 'example-model',
+                promptTemplate: 'Be concise.',
+            })) {
+                for (const type of VALUE) {
+                    it(`${field} evaluates ${type} per message`, async function () {
+                        const [configured, msg] = representative(type, value);
+                        const n1 = await load(
+                            {
+                                [field]: configured,
+                                [`${field}Type`]: type,
+                                inputProperty: 'Hello',
+                                inputPropertyType: 'str',
+                                outputProperty: 'payload',
+                            },
+                            value,
+                        );
+                        const result = await run(n1, msg);
+                        assert.equal(result.msg.payload, 'pong');
+                        if (field === 'host')
+                            assert.equal(requests[0].url, value + '/api/generate');
+                        if (field === 'model') assert.equal(requests[0].body.model, value);
+                        if (field === 'promptTemplate')
+                            assert.equal(requests[0].body.prompt, value + '\n\nHello');
+                    });
+                }
+            }
             for (const type of VALUE) {
                 it(`inputProperty of type ${type} becomes the prompt`, async function () {
                     const [inputProperty, msg] = representative(type, 'hello');
@@ -296,6 +327,20 @@ describe('typed inputs (Phase 2.9)', function () {
         });
 
         describe('T4 any other type fails before anything is evaluated or requested', function () {
+            for (const field of ['host', 'model', 'promptTemplate']) {
+                it(`${field} rejects an unsupported type before evaluation`, async function () {
+                    const n1 = await load({
+                        [field]: 'value',
+                        [`${field}Type`]: 'json',
+                        inputProperty: 'payload',
+                        outputProperty: 'payload',
+                    });
+                    const result = await run(n1, { payload: 'hello' });
+                    assert.equal(result.err.code, 'INVALID_CONFIGURATION');
+                    assert.deepEqual(requests, []);
+                    assert.deepEqual(evaluations, []);
+                });
+            }
             for (const type of ['num', 'foo']) {
                 it(`inputProperty of type ${type}`, async function () {
                     const n1 = await load({

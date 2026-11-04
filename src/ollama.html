@@ -4,9 +4,25 @@
         color: '#9FA8DA',
         defaults: {
             name: { value: '' },
-            host: { value: 'http://localhost:11434', required: true },
-            model: { value: 'llama3', required: true },
-            promptTemplate: { value: '' },
+            host: {
+                value: 'http://localhost:11434',
+                required: true,
+                validate: RED.validators.typedInput('hostType'),
+            },
+            hostType: { value: 'str' },
+            model: {
+                value: 'llama3',
+                required: true,
+                validate: RED.validators.typedInput('modelType'),
+            },
+            modelType: { value: 'str' },
+            promptTemplate: {
+                value: '',
+                validate: function (v) {
+                    return !v || RED.validators.typedInput('promptTemplateType').call(this, v);
+                },
+            },
+            promptTemplateType: { value: 'str' },
             inputProperty: {
                 value: 'payload',
                 validate: function (v) {
@@ -33,6 +49,13 @@
             return this.name || 'ollama';
         },
         oneditprepare: function () {
+            ['host', 'model', 'promptTemplate'].forEach(function (field) {
+                $('#node-input-' + field).typedInput({
+                    default: 'str',
+                    types: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
+                    typeField: $('#node-input-' + field + 'Type'),
+                });
+            });
             $('#node-input-inputProperty').typedInput({
                 default: 'msg',
                 types: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
@@ -70,6 +93,7 @@
                     Host
                 </label>
                 <input type="text" id="node-input-host" placeholder="http://localhost:11434" />
+                <input type="hidden" id="node-input-hostType" />
             </div>
             <div class="form-row">
                 <label for="node-input-model">
@@ -77,6 +101,7 @@
                     Model
                 </label>
                 <input type="text" id="node-input-model" placeholder="llama3" />
+                <input type="hidden" id="node-input-modelType" />
             </div>
         </fieldset>
 
@@ -88,18 +113,15 @@
             <div class="form-row">
                 <label for="node-input-promptTemplate">
                     <i class="fa fa-terminal"></i>
-                    System Prompt
+                    Instructions
                 </label>
-                <textarea
-                    id="node-input-promptTemplate"
-                    rows="5"
-                    placeholder="Analyze this text and extract..."
-                ></textarea>
+                <input type="text" id="node-input-promptTemplate" placeholder="Answer concisely" />
+                <input type="hidden" id="node-input-promptTemplateType" />
             </div>
             <div class="form-row">
                 <label for="node-input-inputProperty">
                     <i class="fa fa-sign-in"></i>
-                    Input Data
+                    Source
                 </label>
                 <input type="text" id="node-input-inputProperty" />
                 <input type="hidden" id="node-input-inputPropertyType" />
@@ -114,7 +136,7 @@
             <div class="form-row">
                 <label for="node-input-outputProperty">
                     <i class="fa fa-sign-out"></i>
-                    Output To
+                    Target
                 </label>
                 <input type="text" id="node-input-outputProperty" />
                 <input type="hidden" id="node-input-outputPropertyType" />
@@ -130,19 +152,19 @@ A node to execute prompts against a local Ollama instance.
 
 ### Properties
 
-- **Host** _string_\
+- **Host** _string | msg | flow | global | jsonata | env_\
   The URL to your Ollama API (e.g., `http://localhost:11434`).
 
-- **Model** _string_\
+- **Model** _string | msg | flow | global | jsonata | env_\
   The name of the downloaded model to use (e.g., `llama3`, `mistral`).
 
-- **System Prompt** _string_\
-  The instructions prepended to the input data before sending to Ollama.
+- **Instructions** _string | msg | flow | global | jsonata | env_\
+  Text prepended to Source, separated by two newlines. This is a prompt prefix, not a separate system-role message. Existing `promptTemplate` values keep their behavior.
 
-- **Input Data** _string | msg | flow | global | jsonata | env_\
+- **Source** _string | msg | flow | global | jsonata | env_\
   The property containing the data to append to your prompt.
 
-- **Output To** _msg | flow | global_\
+- **Target** _msg | flow | global_\
   The destination property where the AI's response will be written.
 
 ### Errors

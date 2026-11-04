@@ -1,0 +1,62 @@
+[
+    {
+        "id": "dc08934e7e14674b",
+        "type": "comment",
+        "name": "01 Static prompt",
+        "info": "Prerequisite: Ollama at http://localhost:11434 with llama3.2 installed (ollama pull llama3.2). Edit Host and Model if different; containers may need the host/service name instead of localhost. Deploy and click Inject. One request per click; generated text is not deterministic. The Instructions field prefixes the prompt; it is not a separate system-role message.",
+        "x": 220,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "44f6c829683397d8",
+        "type": "inject",
+        "name": "1. Ask Ollama",
+        "props": [],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "x": 160,
+        "y": 120,
+        "wires": [
+            [
+                "7745b2ae48ceea2d"
+            ]
+        ]
+    },
+    {
+        "id": "7745b2ae48ceea2d",
+        "type": "ollama",
+        "name": "Ask a local model",
+        "host": "http://localhost:11434",
+        "model": "llama3.2",
+        "promptTemplate": "Answer in one short sentence.",
+        "inputProperty": "What is Node-RED?",
+        "inputPropertyType": "str",
+        "outputProperty": "answer",
+        "outputPropertyType": "msg",
+        "x": 440,
+        "y": 120,
+        "wires": [
+            [
+                "e0a5d74541c479af"
+            ]
+        ]
+    },
+    {
+        "id": "e0a5d74541c479af",
+        "type": "debug",
+        "name": "msg.answer",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "answer",
+        "targetType": "msg",
+        "x": 1000,
+        "y": 120,
+        "wires": []
+    }
+]
