@@ -1,6 +1,6 @@
 {
   "name": "@faigle/node-red-contrib-ollama",
-  "version": "0.1.13",
+  "version": "0.1.15",
   "description": "Ollama integration node for Node-Red",
   "keywords": [
     "node-red",
