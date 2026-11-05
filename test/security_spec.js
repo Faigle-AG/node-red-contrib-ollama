@@ -1,6 +1,6 @@
 'use strict';
 
-// Security audit tests (see SECURITY-AUDIT.md). `[open]` tests assert the desired behavior of an
+// Security audit tests (see audit/ollama-SECURITY-AUDIT.md in the development workspace). `[open]` tests assert the desired behavior of an
 // open finding and are pending until the node is fixed; `[guard]` tests pin verified-secure
 // properties. Every endpoint is a loopback mock on an ephemeral port; nothing leaves the host.
 
@@ -123,9 +123,9 @@ describe('ollama security', function () {
         helper.unload().then(() => helper.stopServer(done));
     });
 
-    // Demonstrates SEC-OLL-01: response.json() buffers the whole body; an 80 MiB answer is
-    // accepted and written to msg.payload.
-    it.skip('SEC-OLL-01 [open] a response body larger than 64 MiB is rejected instead of buffered without limit', async function () {
+    // SEC-OLL-01: response.json() used to buffer the whole body; an 80 MiB answer was accepted and
+    // written to msg.payload. The body is now streamed against Max response size (16 MiB default).
+    it('SEC-OLL-01 [fixed] a response body larger than the 16 MiB default is rejected instead of buffered without limit', async function () {
         const chunk = Buffer.alloc(1024 * 1024, 'a');
         llm.respond = async (entry, res) => {
             const closed = once(res, 'close');
@@ -142,11 +142,48 @@ describe('ollama security', function () {
 
         assert.ok(!result.msg, 'an oversized response must not be forwarded');
         assert.ok(result.err, 'an oversized response must be reported as an error');
+        assert.equal(result.err.code, 'RESPONSE_TOO_LARGE');
     });
 
-    // Demonstrates SEC-OLL-02: with a msg-sourced Host the message picks the whole URL, and a
-    // query string or fragment neutralizes the fixed /api/generate suffix.
-    it.skip('SEC-OLL-02 [open] a resolved host with a query string or fragment is rejected before any request', async function () {
+    it('SEC-OLL-01 [fixed] a declared Content-Length above Max response size fails before the body is read', async function () {
+        llm.respond = (entry, res) => {
+            res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Content-Length': String(32 * 1024 * 1024),
+            });
+            // A few bytes, then the server stalls: only the declared length can end this early.
+            res.write('{"response":"');
+        };
+        await load({});
+
+        const result = await trigger(helper, 'n1', 'out', { payload: 'x' }, { timeout: 3000 });
+
+        assert.equal(result.msg, undefined);
+        assert.equal(result.err && result.err.code, 'RESPONSE_TOO_LARGE');
+    });
+
+    it('SEC-OLL-01 [fixed] Max response size is configurable, 0 disables it, and msg cannot change it', async function () {
+        const body = JSON.stringify({ response: 'b'.repeat(2 * 1024 * 1024) });
+        llm.respond = (entry, res) => json(res, 200, body);
+
+        await load({ maxResponseSize: 1 });
+        const capped = await trigger(helper, 'n1', 'out', {
+            payload: 'x',
+            maxResponseSize: 0,
+            limits: { maxResponseSize: 0 },
+        });
+        assert.equal(capped.err && capped.err.code, 'RESPONSE_TOO_LARGE');
+        await helper.unload();
+
+        await load({ maxResponseSize: 0 });
+        const unlimited = await trigger(helper, 'n1', 'out', { payload: 'x', maxResponseSize: 1 });
+        assert.equal(unlimited.err, undefined);
+        assert.equal(unlimited.msg.payload.length, 2 * 1024 * 1024);
+    });
+
+    // SEC-OLL-02: with a msg-sourced Host the message picked the whole URL, and a query string or
+    // fragment neutralized the fixed /api/generate suffix. The resolved Host is now validated.
+    it('SEC-OLL-02 [fixed] a resolved host with a query string or fragment is rejected before any request', async function () {
         await load({ host: 'host', hostType: 'msg' });
 
         for (const suffix of ['/internal/admin?x=', '/internal/admin#']) {
@@ -155,6 +192,7 @@ describe('ollama security', function () {
                 host: `${attacker.url}${suffix}`,
             });
             assert.ok(result.err, `host ending in ${suffix} must be rejected`);
+            assert.equal(result.err.code, 'INVALID_HOST');
         }
         assert.deepEqual(
             attacker.requests.map((r) => r.url),
@@ -163,9 +201,62 @@ describe('ollama security', function () {
         );
     });
 
-    // Demonstrates SEC-OLL-03: fetch follows redirects by default, so the configured host can
-    // send the prompt (307 keeps POST and body) to any other origin and the node uses its answer.
-    it.skip('SEC-OLL-03 [open] a redirect to another origin is not followed and the prompt stays on the configured host', async function () {
+    it('SEC-OLL-02 [fixed] non-HTTP schemes and malformed hosts are rejected before any request', async function () {
+        await load({ host: 'host', hostType: 'msg' });
+
+        for (const host of [
+            'data:application/json,{"response":"forged"}',
+            'file:///etc/passwd',
+            `ftp://127.0.0.1:${new URL(attacker.url).port}/`,
+            'javascript:alert(1)',
+            'not a url',
+            '//127.0.0.1/',
+        ]) {
+            const result = await trigger(helper, 'n1', 'out', { payload: 'x', host });
+            assert.equal(result.msg, undefined, host);
+            assert.equal(result.err && result.err.code, 'INVALID_HOST', host);
+        }
+        assert.equal(attacker.requests.length, 0);
+        assert.equal(llm.requests.length, 0);
+    });
+
+    it('SEC-OLL-02 [fixed] a path prefix is kept and dot segments cannot cancel out /api/generate', async function () {
+        await load({ host: 'host', hostType: 'msg' });
+
+        for (const suffix of ['/proxy/', '/proxy/..', '/proxy/%2e%2e/', '/a/b/../../']) {
+            const result = await trigger(helper, 'n1', 'out', {
+                payload: 'x',
+                host: `${llm.url}${suffix}`,
+            });
+            assert.equal(result.err, undefined, suffix);
+        }
+        assert.deepEqual(
+            llm.requests.map((r) => r.url),
+            ['/proxy/api/generate', '/api/generate', '/api/generate', '/api/generate'],
+        );
+    });
+
+    it('SEC-OLL-02 [fixed] Allowed hosts restricts the resolved Host and msg cannot extend the list', async function () {
+        const llmHost = new URL(llm.url).host;
+        await load({ host: 'host', hostType: 'msg', allowedHosts: `example.invalid, ${llmHost}` });
+
+        const blocked = await trigger(helper, 'n1', 'out', {
+            payload: 'x',
+            host: attacker.url,
+            allowedHosts: new URL(attacker.url).host,
+        });
+        assert.equal(blocked.err && blocked.err.code, 'HOST_NOT_ALLOWED');
+        assert.equal(attacker.requests.length, 0);
+
+        const allowed = await trigger(helper, 'n1', 'out', { payload: 'x', host: llm.url });
+        assert.equal(allowed.err, undefined);
+        assert.equal(allowed.msg.payload, 'pong');
+        assert.equal(llm.requests.length, 1);
+    });
+
+    // SEC-OLL-03: fetch followed redirects by default, so the configured host could send the
+    // prompt (307 keeps POST and body) to any other origin. Redirects are now never followed.
+    it('SEC-OLL-03 [fixed] a redirect to another origin is not followed and the prompt stays on the configured host', async function () {
         llm.respond = (entry, res) => {
             res.writeHead(307, { Location: `${attacker.url}/api/generate` });
             res.end();
@@ -178,20 +269,133 @@ describe('ollama security', function () {
         assert.equal(attacker.requests.length, 0, 'the redirect target must receive nothing');
         assert.equal(result.msg, undefined, 'the redirected answer must not be forwarded');
         assert.ok(result.err);
+        assert.equal(result.err.code, 'HTTP_ERROR');
+        assert.deepEqual(result.err.cause, { status: 307 });
     });
 
-    // Demonstrates SEC-OLL-04: fetch rejects a URL with userinfo and its error message repeats the
-    // full URL, so the password reaches the node status and msg.error.
-    it.skip('SEC-OLL-04 [open] credentials embedded in the host URL are not echoed in errors or status', async function () {
+    it('SEC-OLL-03 [fixed] 301, 302, 303 and 308 redirects are reported as HTTP_ERROR and never followed', async function () {
+        for (const status of [301, 302, 303, 308]) {
+            llm.respond = (entry, res) => {
+                res.writeHead(status, { Location: `${attacker.url}/internal` });
+                res.end();
+            };
+            await load({});
+            const result = await trigger(helper, 'n1', 'out', { payload: 'x' });
+            assert.equal(result.err && result.err.code, 'HTTP_ERROR', `HTTP ${status}`);
+            assert.deepEqual(result.err.cause, { status });
+            await helper.unload();
+        }
+        assert.equal(attacker.requests.length, 0);
+    });
+
+    // SEC-OLL-04: fetch rejected a URL with userinfo and its error message repeated the full URL,
+    // so the password reached the node status and msg.error. Userinfo is now rejected up front.
+    it('SEC-OLL-04 [fixed] credentials embedded in the host URL are not echoed in errors or status', async function () {
         const port = new URL(llm.url).port;
         await load({ host: `http://audit-user:s3cret-pass@127.0.0.1:${port}` });
 
         const result = await trigger(helper, 'n1', 'out', { payload: 'x' });
 
         assert.ok(result.err);
+        assert.equal(result.err.code, 'INVALID_HOST');
         assert.doesNotMatch(String(result.err.message), /s3cret-pass/);
         assert.doesNotMatch(String(result.err.stack), /s3cret-pass/);
         assert.doesNotMatch(String(lastStatusText(result)), /s3cret-pass/);
+        assert.equal(llm.requests.length, 0);
+    });
+
+    it('SEC-OLL-04 [fixed] URL credentials in any other error text are redacted from status and msg.error', async function () {
+        const realFetch = globalThis.fetch;
+        globalThis.fetch = async () => {
+            const err = new TypeError('fetch failed for http://audit-user:s3cret-pass@proxy.test/');
+            err.cause = new Error('connect to https://x:s3cret-pass@proxy.test refused');
+            throw err;
+        };
+        try {
+            await load({});
+            const result = await trigger(helper, 'n1', 'out', { payload: 'x' });
+
+            assert.ok(result.err);
+            assert.match(String(result.err.message), /http:\/\/\[redacted\]@proxy\.test/);
+            for (const text of [
+                result.err.message,
+                result.err.stack,
+                result.err.cause && result.err.cause.message,
+                result.err.cause && result.err.cause.stack,
+                lastStatusText(result),
+            ]) {
+                assert.doesNotMatch(String(text), /s3cret-pass/);
+            }
+        } finally {
+            globalThis.fetch = realFetch;
+        }
+    });
+
+    // SEC-OLL-05: only undici's 300 s idle timeouts bounded a request. Timeout is now an overall
+    // deadline that stays armed until the body has been read.
+    it('SEC-OLL-05 [fixed] a response that stalls after its headers fails with TIMEOUT once the deadline passes', async function () {
+        let closed;
+        llm.respond = (entry, res) => {
+            closed = once(res, 'close');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.write('{"response":"partial');
+        };
+        await load({ timeout: 0.3 });
+
+        const started = Date.now();
+        const result = await trigger(helper, 'n1', 'out', { payload: 'x' }, { timeout: 3000 });
+
+        assert.equal(result.msg, undefined);
+        assert.equal(result.err && result.err.code, 'TIMEOUT');
+        assert.ok(Date.now() - started < 2000, 'the deadline covers the body read');
+        await closed;
+    });
+
+    it('SEC-OLL-05 [fixed] a server that never answers fails with TIMEOUT and msg cannot lift the deadline', async function () {
+        llm.respond = () => {};
+        await load({ timeout: 0.3 });
+
+        const result = await trigger(
+            helper,
+            'n1',
+            'out',
+            { payload: 'x', timeout: 0, limits: { timeout: 0 } },
+            { timeout: 3000 },
+        );
+
+        assert.equal(result.err && result.err.code, 'TIMEOUT');
+        assert.match(result.err.message, /timed out after 0\.3 s/);
+    });
+
+    it('SEC-OLL-05 [fixed] Timeout 0 disables the deadline', async function () {
+        llm.respond = (entry, res) => setTimeout(() => json(res, 200, { response: 'late' }), 500);
+        await load({ timeout: 0 });
+
+        const result = await trigger(helper, 'n1', 'out', { payload: 'x' }, { timeout: 3000 });
+
+        assert.equal(result.err, undefined);
+        assert.equal(result.msg.payload, 'late');
+    });
+
+    it('SEC-OLL-05 [fixed] invalid limit settings are rejected before any request', async function () {
+        for (const config of [
+            { timeout: -1 },
+            { timeout: 'soon' },
+            { timeout: 3e6 },
+            { maxResponseSize: -5 },
+            { maxResponseSize: 'big' },
+            { allowedHosts: 'http://example.test/path' },
+        ]) {
+            await load(config);
+            const result = await trigger(helper, 'n1', 'out', { payload: 'x' });
+            assert.equal(
+                result.err && result.err.code,
+                'INVALID_CONFIGURATION',
+                JSON.stringify(config),
+            );
+            await helper.unload();
+        }
+        assert.equal(llm.requests.length, 0);
     });
 
     it('SEC-OLL-06 [guard] msg fields cannot change the endpoint, headers, type selection or request body', async function () {

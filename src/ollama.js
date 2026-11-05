@@ -8,6 +8,13 @@ const TYPES = {
     outputProperty: ['msg', 'flow', 'global'],
 };
 
+// Request limits. They come from the editor only; `0` disables a limit, and msg cannot change them.
+const LIMITS = {
+    timeout: { default: 300, max: 2147483 }, // seconds; the maximum is the timer limit (~24.8 days)
+    maxResponseSize: { default: 16, max: Infinity }, // MiB
+};
+const MIB = 1024 * 1024;
+
 module.exports = function (RED) {
     const { extendNode } = require('@faigle/node-red-runtime-utils')(RED);
 
@@ -16,6 +23,148 @@ module.exports = function (RED) {
         err.code = code;
         if (cause) err.cause = cause;
         return err;
+    }
+
+    // Replaces the `user:password@` part of every URL in a text.
+    function redactUrlCredentials(text) {
+        return String(text).replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi, '$1[redacted]@');
+    }
+
+    function redactError(err, depth = 0) {
+        if (!err || typeof err !== 'object') return err;
+        for (const key of ['message', 'stack']) {
+            if (typeof err[key] !== 'string') continue;
+            const value = redactUrlCredentials(err[key]);
+            if (value === err[key]) continue;
+            try {
+                Object.defineProperty(err, key, { value, writable: true, configurable: true });
+            } catch {
+                return createError(redactUrlCredentials(err.message), err.code);
+            }
+        }
+        if (depth < 3 && err.cause && typeof err.cause === 'object') {
+            redactError(err.cause, depth + 1);
+        }
+        return err;
+    }
+
+    function readLimit(value, name, label, unit) {
+        const { default: fallback, max } = LIMITS[name];
+        if (value === undefined || value === null) return fallback;
+        if (typeof value === 'string' && !value.trim()) return fallback;
+        const number = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+        if (!Number.isFinite(number) || number < 0 || number > max) {
+            throw createError(
+                `${label} must be a number of ${unit} from 0${max === Infinity ? '' : ` to ${max}`}`,
+                'INVALID_CONFIGURATION',
+            );
+        }
+        return number;
+    }
+
+    // "host" and "host:port" entries, separated by commas or whitespace. Empty allows any host.
+    function readAllowedHosts(value) {
+        if (value === undefined || value === null || value === '') return [];
+        if (typeof value !== 'string') {
+            throw createError('Allowed hosts must be text', 'INVALID_CONFIGURATION');
+        }
+        return value
+            .split(/[\s,]+/)
+            .filter(Boolean)
+            .map((entry) => {
+                let url = null;
+                try {
+                    url = new URL(`http://${entry}`);
+                } catch {
+                    // reported below
+                }
+                if (!url || !url.hostname || /[/?#@\\]/.test(entry)) {
+                    throw createError(
+                        `Allowed host '${entry}' must be a host name or host:port`,
+                        'INVALID_CONFIGURATION',
+                    );
+                }
+                const port = /:(\d+)$/.exec(entry);
+                return { hostname: url.hostname, port: port ? String(Number(port[1])) : null };
+            });
+    }
+
+    // Validates the resolved Host and returns the URL of its /api/generate endpoint. Only
+    // http(s) without credentials, query or fragment; a path prefix (reverse proxy) is kept.
+    function generateUrl(host, allowedHosts) {
+        let url;
+        try {
+            url = new URL(host.trim());
+        } catch {
+            throw createError('Ollama host must be a valid HTTP or HTTPS URL', 'INVALID_HOST');
+        }
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+            throw createError('Ollama host must use HTTP or HTTPS', 'INVALID_HOST');
+        }
+        if (url.username || url.password) {
+            throw createError('Ollama host must not contain credentials', 'INVALID_HOST');
+        }
+        // An empty "?" or "#" leaves url.search/url.hash empty, so the text is checked too.
+        if (url.search || url.hash || /[?#]/.test(host)) {
+            throw createError(
+                'Ollama host must not contain a query string or fragment',
+                'INVALID_HOST',
+            );
+        }
+        if (allowedHosts.length) {
+            const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+            const allowed = allowedHosts.some(
+                (entry) =>
+                    entry.hostname === url.hostname && (entry.port === null || entry.port === port),
+            );
+            if (!allowed) {
+                throw createError(`Ollama host '${url.host}' is not allowed`, 'HOST_NOT_ALLOWED');
+            }
+        }
+        // The parser has already resolved dot segments, so nothing can cancel the suffix.
+        url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/generate`;
+        if (!url.pathname.endsWith('/api/generate')) {
+            throw createError('Ollama host has an unsupported path', 'INVALID_HOST');
+        }
+        return url.toString();
+    }
+
+    function discardBody(response) {
+        if (response.body && typeof response.body.cancel === 'function') {
+            response.body.cancel().catch(() => {});
+        }
+    }
+
+    function tooLarge(maxBytes) {
+        return createError(
+            `Ollama response exceeds the maximum size of ${maxBytes / MIB} MiB`,
+            'RESPONSE_TOO_LARGE',
+        );
+    }
+
+    // Reads the body as text, failing as soon as it exceeds maxBytes (0 = no limit). The declared
+    // Content-Length is checked first; the running count also covers a missing or false one.
+    async function readText(response, maxBytes) {
+        const declared = Number(response.headers.get('content-length'));
+        if (maxBytes && Number.isFinite(declared) && declared > maxBytes) {
+            discardBody(response);
+            throw tooLarge(maxBytes);
+        }
+        if (!response.body) return '';
+        const reader = response.body.getReader();
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.byteLength;
+            if (maxBytes && total > maxBytes) {
+                reader.cancel().catch(() => {});
+                throw tooLarge(maxBytes);
+            }
+            chunks.push(value);
+        }
+        return new TextDecoder().decode(Buffer.concat(chunks));
     }
 
     function OllamaNode(config) {
@@ -31,6 +180,9 @@ module.exports = function (RED) {
         this.inputPropertyType = config.inputPropertyType || 'msg';
         this.outputProperty = config.outputProperty;
         this.outputPropertyType = config.outputPropertyType || 'msg';
+        this.timeout = config.timeout;
+        this.maxResponseSize = config.maxResponseSize;
+        this.allowedHosts = config.allowedHosts;
 
         var node = this;
 
@@ -55,6 +207,9 @@ module.exports = function (RED) {
 
             const controller = new AbortController();
             pending.add(controller);
+            let timer;
+            let timedOut = false;
+            let timeoutSeconds = 0;
 
             try {
                 if (!node.host) throw createError('Ollama host is missing', 'HOST_MISSING');
@@ -79,6 +234,12 @@ module.exports = function (RED) {
                 if (!TYPES.outputProperty.includes(node.outputPropertyType)) {
                     throw new Error(`Unsupported target property type: ${node.outputPropertyType}`);
                 }
+                timeoutSeconds = readLimit(node.timeout, 'timeout', 'Timeout', 'seconds');
+                const maxBytes = Math.floor(
+                    readLimit(node.maxResponseSize, 'maxResponseSize', 'Max response size', 'MiB') *
+                        MIB,
+                );
+                const allowedHosts = readAllowedHosts(node.allowedHosts);
 
                 node.status.processing('requesting...');
 
@@ -101,11 +262,23 @@ module.exports = function (RED) {
                     throw createError('Ollama host is missing', 'HOST_MISSING');
                 if (typeof model !== 'string' || !model.trim())
                     throw createError('Ollama model is missing', 'MODEL_MISSING');
+                const url = generateUrl(host, allowedHosts);
                 const finalPrompt = instructions
                     ? `${instructions}\n\n${inputData}`
                     : String(inputData);
 
-                const response = await fetch(`${host.replace(/\/+$/, '')}/api/generate`, {
+                // The deadline covers the whole request, including the body read.
+                if (timeoutSeconds) {
+                    timer = setTimeout(
+                        () => {
+                            timedOut = true;
+                            controller.abort();
+                        },
+                        Math.max(1, Math.round(timeoutSeconds * 1000)),
+                    );
+                }
+
+                const response = await fetch(url, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -116,15 +289,20 @@ module.exports = function (RED) {
                         stream: false,
                     }),
                     signal: controller.signal,
+                    // Never follow a redirect: a 3xx is reported as HTTP_ERROR below.
+                    redirect: 'manual',
                 });
 
                 if (!response.ok) {
+                    discardBody(response);
                     throw createError(`API error: ${response.statusText}`, 'HTTP_ERROR', {
                         status: response.status,
                     });
                 }
 
-                const data = await response.json();
+                const text = await readText(response, maxBytes);
+                clearTimeout(timer);
+                const data = JSON.parse(text);
                 if (closing) {
                     if (done) done();
                     return;
@@ -146,13 +324,17 @@ module.exports = function (RED) {
                 send(msg);
 
                 if (done) done();
-            } catch (err) {
+            } catch (caught) {
                 if (closing) {
                     if (done) done();
                     return;
                 }
 
-                node.status.failed(err.message || 'error');
+                const err = timedOut
+                    ? createError(`Ollama request timed out after ${timeoutSeconds} s`, 'TIMEOUT')
+                    : redactError(caught);
+
+                node.status.failed(redactUrlCredentials(err.message || 'error'));
 
                 if (done) {
                     done(err);
@@ -160,6 +342,7 @@ module.exports = function (RED) {
                     node.error(err, msg);
                 }
             } finally {
+                clearTimeout(timer);
                 pending.delete(controller);
             }
         });
@@ -169,3 +352,4 @@ module.exports = function (RED) {
 };
 
 module.exports.TYPES = TYPES;
+module.exports.LIMITS = LIMITS;

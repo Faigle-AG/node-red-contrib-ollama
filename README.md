@@ -15,6 +15,7 @@ This package was generated from [node-red-contrib-template](https://github.com/F
 - Writes the model response to a configurable `msg`, `flow`, or `global` output property
 - Uses Ollama's `/api/generate` endpoint with non-streaming responses
 - Aborts tracked requests when the node closes
+- Request deadline, response size limit and optional allowed-hosts list
 - Shows Node-RED status while requesting, on success, and on error
 
 ## Requirements
@@ -65,6 +66,14 @@ Example:
 ```text
 http://localhost:11434
 ```
+
+The resolved Host must be an `http:` or `https:` URL without embedded credentials, query string or fragment; otherwise the node fails with `INVALID_HOST` before any request. A path prefix for a reverse proxy is kept (`https://gateway.example/ollama` posts to `https://gateway.example/ollama/api/generate`), and dot segments are resolved before `/api/generate` is appended. Redirects are never followed.
+
+> **Warning:** Host is a typed value. With a `msg`, `flow`, `global` or `jsonata` Host, the message data chooses the server that receives the prompt. Prefer a literal or `env` Host, or restrict it with **Allowed hosts**.
+
+### Allowed hosts
+
+Optional comma- or space-separated list of `host` or `host:port` entries, for example `localhost:11434, ollama.internal`. When set, a resolved Host whose host name (and port, if the entry names one) matches no entry fails with `HOST_NOT_ALLOWED` before any request. Empty (the default) allows any host. The list is editor configuration; messages cannot change it.
 
 ### Model
 
@@ -129,6 +138,16 @@ Default:
 ```text
 msg.payload
 ```
+
+### Timeout (s)
+
+Deadline in seconds for the whole request, from sending it until the answer has been read completely. Default `300`; blank uses the default; `0` disables the deadline. A request that exceeds it is aborted and fails with `TIMEOUT`. Fractions such as `0.5` are allowed; the maximum is `2147483` (about 24.8 days).
+
+### Max response (MiB)
+
+Largest accepted response body in MiB (`maxResponseSize`). Default `16`; blank uses the default; `0` disables the limit. A larger declared `Content-Length` fails before the body is read, and the body is counted while it streams, so a missing or false length cannot bypass the limit. Exceeding it fails with `RESPONSE_TOO_LARGE`.
+
+Messages cannot change Allowed hosts, Timeout or Max response.
 
 ## Typed Fields and Compatibility
 
@@ -276,7 +295,7 @@ The node reads the `response` field from Ollama's JSON response and writes it to
 
 Each input has its own request cancellation controller. Closing or redeploying the node aborts tracked requests. Cancellation cannot guarantee that the remote model stops generating, and it does not undo a context write already started. Concurrent inputs are independent; responses can arrive out of order.
 
-There is no configurable inference timeout or automatic retry policy. A slow request can remain pending until it finishes, fails, or the node closes.
+**Timeout** bounds each request, including reading the answer (default 300 s). There is no automatic retry policy. With Timeout `0`, a slow request remains pending until it finishes, fails, or the node closes.
 
 ### Errors
 
@@ -284,10 +303,14 @@ Failures report through Node-RED Catch handling rather than a success output. Ex
 
 - `HOST_MISSING` — host is missing.
 - `MODEL_MISSING` — model is missing.
-- `INVALID_CONFIGURATION` — an active value type is not offered.
-- `HTTP_ERROR` — Ollama returned a non-2xx status; `msg.error.cause.status` contains the HTTP status and the message remains `API error: <statusText>`.
+- `INVALID_CONFIGURATION` — an active value type is not offered, or Timeout, Max response or Allowed hosts is invalid.
+- `INVALID_HOST` — the resolved Host is not an `http:`/`https:` URL, or contains credentials, a query string or a fragment.
+- `HOST_NOT_ALLOWED` — the resolved Host is not in **Allowed hosts**.
+- `HTTP_ERROR` — Ollama returned a non-2xx status, including a redirect (3xx), which is never followed; `msg.error.cause.status` contains the HTTP status and the message remains `API error: <statusText>`.
+- `TIMEOUT` — the request did not finish within **Timeout**.
+- `RESPONSE_TOO_LARGE` — the response body exceeded **Max response**.
 
-Network, JSON-parsing and typed-property errors retain their original errors and may have no code. Status text uses the error message, not the new code. Treat model output and provider error content as untrusted, and redact sensitive data before forwarding errors or logs. The node has no authentication settings; protect remote Ollama access with appropriate network/transport controls.
+Network, JSON-parsing and typed-property errors retain their original errors and may have no code. Credentials embedded in URLs are redacted from error and status text. Status text uses the error message, not the new code. Treat model output and provider error content as untrusted, and redact sensitive data before forwarding errors or logs. The node has no authentication settings; protect remote Ollama access with appropriate network/transport controls.
 
 ## Status Indicators
 
@@ -338,4 +361,15 @@ Check:
 
 ### Long requests
 
-Large prompts or slower models may take time to respond. The node shows `requesting...` while the Ollama request is active.
+Large prompts or slower models may take time to respond. The node shows `requesting...` while the Ollama request is active. If long generations fail with `TIMEOUT`, raise **Timeout** (or set it to `0`); if long answers fail with `RESPONSE_TOO_LARGE`, raise **Max response**.
+
+## Security changes
+
+Behavior changes from the 2026-11-04 security review (see `audit/ollama-SECURITY-AUDIT.md` in the development workspace):
+
+- **Response size limit**: bodies above 16 MiB now fail with `RESPONSE_TOO_LARGE`. Migration: raise **Max response (MiB)**, or set `0` to disable the limit.
+- **Request deadline**: requests now fail with `TIMEOUT` after 300 s, including the body read. Migration: raise **Timeout (s)**, or set `0` for no deadline.
+- **Host validation**: Hosts with a scheme other than `http:`/`https:`, embedded credentials, a query string or a fragment now fail with `INVALID_HOST`. Migration: use a plain `http(s)://host:port[/prefix]` Host; authenticate a reverse proxy by network controls instead of URL credentials.
+- **Redirects**: 3xx answers are no longer followed and fail with `HTTP_ERROR` (`msg.error.cause.status`). Migration: configure the final URL as Host.
+- **Error text**: credentials in URLs are redacted from error and status text. Migration: none.
+- **Allowed hosts** (new, opt-in): empty keeps the previous behavior. Migration: set it when Host comes from `msg`, `flow`, `global` or `jsonata`.
