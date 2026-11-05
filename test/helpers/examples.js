@@ -13,14 +13,13 @@ function exampleFiles(dir = path.join(__dirname, '../../examples')) {
     });
 }
 
-function readExample(file, workDir) {
-    const text = fs.readFileSync(file, 'utf8');
-    return JSON.parse(workDir ? text.replaceAll('./node-red-examples', workDir) : text);
+function readExample(file) {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-// Keep the real Inject/Change/Function nodes and all wiring. Only replace Debug with an
+// Keep the real Inject/Change nodes and all wiring. Only replace Debug with an
 // observable sink; callers mock external service boundaries, never the node under test.
-async function loadExample(flow, modules, credentials) {
+async function loadExample(flow, modules) {
     const sinks = flow.filter((node) => node.type === 'debug');
     const messages = [];
     const errors = [];
@@ -38,14 +37,9 @@ async function loadExample(flow, modules, credentials) {
         [
             require('@node-red/nodes/core/common/20-inject.js'),
             require('@node-red/nodes/core/function/15-change.js'),
-            require('@node-red/nodes/core/function/10-function.js'),
-            require('@node-red/nodes/core/function/10-switch.js'),
-            require('@node-red/nodes/core/function/89-delay.js'),
-            require('@node-red/nodes/core/storage/10-file.js'),
             ...modules,
         ],
         runtime,
-        credentials,
     );
     for (const node of runtime) {
         const instance = helper.getNode(node.id);

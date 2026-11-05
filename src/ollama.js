@@ -1,5 +1,5 @@
-// The types each typed field offers in the editor (Phase 2.9). A configured type outside these
-// fails clearly before anything is evaluated or requested.
+// The types each typed field offers in the editor. A configured type outside these fails clearly
+// before anything is evaluated or requested.
 const TYPES = {
     host: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
     model: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
@@ -14,6 +14,19 @@ const LIMITS = {
     maxResponseSize: { default: 16, max: Infinity }, // MiB
 };
 const MIB = 1024 * 1024;
+
+// Loopback host names as WHATWG URL reports them (IPv6 in brackets, IPv4-mapped in hex). Plain HTTP
+// to these never leaves the machine, so it needs no opt-in.
+function isLoopbackHost(hostname) {
+    const host = String(hostname).toLowerCase().replace(/\.$/, '');
+    return (
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+        host === '[::1]' ||
+        /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host)
+    );
+}
 
 module.exports = function (RED) {
     const { extendNode } = require('@faigle/node-red-runtime-utils')(RED);
@@ -91,7 +104,8 @@ module.exports = function (RED) {
 
     // Validates the resolved Host and returns the URL of its /api/generate endpoint. Only
     // http(s) without credentials, query or fragment; a path prefix (reverse proxy) is kept.
-    function generateUrl(host, allowedHosts) {
+    // Plain HTTP is accepted for loopback hosts, otherwise only with "Allow unencrypted HTTP".
+    function generateUrl(host, allowedHosts, allowInsecureHttp) {
         let url;
         try {
             url = new URL(host.trim());
@@ -111,6 +125,13 @@ module.exports = function (RED) {
                 'INVALID_HOST',
             );
         }
+        const insecure = url.protocol === 'http:' && !isLoopbackHost(url.hostname);
+        if (insecure && !allowInsecureHttp) {
+            throw createError(
+                "Ollama host must use https: (plain http: is allowed for loopback hosts or with 'Allow unencrypted HTTP')",
+                'INSECURE_URL',
+            );
+        }
         if (allowedHosts.length) {
             const port = url.port || (url.protocol === 'https:' ? '443' : '80');
             const allowed = allowedHosts.some(
@@ -126,7 +147,7 @@ module.exports = function (RED) {
         if (!url.pathname.endsWith('/api/generate')) {
             throw createError('Ollama host has an unsupported path', 'INVALID_HOST');
         }
-        return url.toString();
+        return { url: url.toString(), insecure };
     }
 
     function discardBody(response) {
@@ -183,14 +204,17 @@ module.exports = function (RED) {
         this.timeout = config.timeout;
         this.maxResponseSize = config.maxResponseSize;
         this.allowedHosts = config.allowedHosts;
+        // HTTPS is the default: a missing property means no plain HTTP to remote hosts.
+        this.allowInsecureHttp = config.allowInsecureHttp === true;
 
-        var node = this;
+        const node = this;
 
         extendNode(node);
 
         // Requests still running when the node closes are aborted and never send.
         const pending = new Set();
         let closing = false;
+        let insecureWarned = false;
 
         node.on('close', function () {
             closing = true;
@@ -210,6 +234,7 @@ module.exports = function (RED) {
             let timer;
             let timedOut = false;
             let timeoutSeconds = 0;
+            let failure;
 
             try {
                 if (!node.host) throw createError('Ollama host is missing', 'HOST_MISSING');
@@ -254,15 +279,18 @@ module.exports = function (RED) {
                 const instructions = node.promptTemplate
                     ? await node.getTypedProperty(node.promptTemplate, node.promptTemplateType, msg)
                     : '';
-                if (closing) {
-                    if (done) done();
-                    return;
-                }
+                if (closing) return;
                 if (typeof host !== 'string' || !host.trim())
                     throw createError('Ollama host is missing', 'HOST_MISSING');
                 if (typeof model !== 'string' || !model.trim())
                     throw createError('Ollama model is missing', 'MODEL_MISSING');
-                const url = generateUrl(host, allowedHosts);
+                const { url, insecure } = generateUrl(host, allowedHosts, node.allowInsecureHttp);
+                if (insecure && !insecureWarned) {
+                    insecureWarned = true;
+                    node.warn(
+                        'Ollama host uses unencrypted HTTP to a non-loopback host: prompts and answers travel unencrypted.',
+                    );
+                }
                 const finalPrompt = instructions
                     ? `${instructions}\n\n${inputData}`
                     : String(inputData);
@@ -303,10 +331,7 @@ module.exports = function (RED) {
                 const text = await readText(response, maxBytes);
                 clearTimeout(timer);
                 const data = JSON.parse(text);
-                if (closing) {
-                    if (done) done();
-                    return;
-                }
+                if (closing) return;
 
                 await node.setTypedProperty(
                     node.outputProperty,
@@ -314,36 +339,24 @@ module.exports = function (RED) {
                     msg,
                     data.response,
                 );
-                if (closing) {
-                    if (done) done();
-                    return;
-                }
+                if (closing) return;
 
                 node.status.succeeded('success');
-
                 send(msg);
-
-                if (done) done();
             } catch (caught) {
-                if (closing) {
-                    if (done) done();
-                    return;
-                }
+                if (closing) return;
 
                 const err = timedOut
                     ? createError(`Ollama request timed out after ${timeoutSeconds} s`, 'TIMEOUT')
                     : redactError(caught);
 
                 node.status.failed(redactUrlCredentials(err.message || 'error'));
-
-                if (done) {
-                    done(err);
-                } else {
-                    node.error(err, msg);
-                }
+                if (done) failure = err;
+                else node.error(err, msg);
             } finally {
                 clearTimeout(timer);
                 pending.delete(controller);
+                if (done) done(failure);
             }
         });
     }
@@ -352,4 +365,3 @@ module.exports = function (RED) {
 };
 
 module.exports.TYPES = TYPES;
-module.exports.LIMITS = LIMITS;

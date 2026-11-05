@@ -1,18 +1,16 @@
 'use strict';
 
-// Security audit tests (see audit/ollama-SECURITY-AUDIT.md in the development workspace). `[open]` tests assert the desired behavior of an
-// open finding and are pending until the node is fixed; `[guard]` tests pin verified-secure
-// properties. Every endpoint is a loopback mock on an ephemeral port; nothing leaves the host.
+// Security regression tests. `[fixed]` tests pin a fixed finding, `[guard]` tests pin
+// verified-secure properties. Every endpoint is a loopback mock on an ephemeral port; nothing
+// leaves the host.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const http = require('node:http');
-const https = require('node:https');
 const path = require('node:path');
 const { once } = require('node:events');
 const helper = require('node-red-node-test-helper');
-const ollamaNode = require('../src/ollama.js');
 const { trigger, lastStatusText } = require('./helpers/harness');
+const { ollamaNode, startMock, stopMock, json, loadNode } = require('./helpers/ollama');
 
 helper.init(require.resolve('node-red'));
 
@@ -40,66 +38,13 @@ const TEST_TLS = {
     ].join('\n'),
 };
 
-// A loopback HTTP(S) server that records every request and answers with `mock.respond`.
-async function startMock(options) {
-    const mock = { requests: [], respond: null };
-    const handler = (req, res) => {
-        const chunks = [];
-        req.on('data', (chunk) => chunks.push(chunk));
-        req.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
-            const entry = { method: req.method, url: req.url, headers: req.headers, text };
-            mock.requests.push(entry);
-            res.on('error', () => {});
-            mock.respond(entry, res);
-        });
-    };
-    mock.server = options ? https.createServer(options, handler) : http.createServer(handler);
-    mock.server.on('tlsClientError', () => {});
-    mock.server.listen(0, '127.0.0.1');
-    await once(mock.server, 'listening');
-    mock.url = `${options ? 'https' : 'http'}://127.0.0.1:${mock.server.address().port}`;
-    return mock;
-}
-
-async function stopMock(mock) {
-    mock.server.closeAllConnections();
-    await new Promise((resolve) => mock.server.close(resolve));
-}
-
-function json(res, status, body) {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(typeof body === 'string' ? body : JSON.stringify(body));
-}
-
 describe('ollama security', function () {
     this.timeout(10000);
     let llm;
     let attacker;
     let tls;
 
-    function load(nodeConfig) {
-        return helper.load(ollamaNode, [
-            { id: 'f1', type: 'tab' },
-            {
-                id: 'n1',
-                z: 'f1',
-                type: 'ollama',
-                host: llm.url,
-                hostType: 'str',
-                model: 'llama3',
-                modelType: 'str',
-                promptTemplate: '',
-                inputProperty: 'payload',
-                inputPropertyType: 'msg',
-                outputProperty: 'payload',
-                outputPropertyType: 'msg',
-                wires: [['out']],
-                ...nodeConfig,
-            },
-            { id: 'out', z: 'f1', type: 'helper' },
-        ]);
-    }
+    const load = (config) => loadNode(helper, { host: llm.url, ...config });
 
     before(async function () {
         llm = await startMock();
@@ -183,28 +128,12 @@ describe('ollama security', function () {
 
     // SEC-OLL-02: with a msg-sourced Host the message picked the whole URL, and a query string or
     // fragment neutralized the fixed /api/generate suffix. The resolved Host is now validated.
-    it('SEC-OLL-02 [fixed] a resolved host with a query string or fragment is rejected before any request', async function () {
-        await load({ host: 'host', hostType: 'msg' });
-
-        for (const suffix of ['/internal/admin?x=', '/internal/admin#']) {
-            const result = await trigger(helper, 'n1', 'out', {
-                payload: 'x',
-                host: `${attacker.url}${suffix}`,
-            });
-            assert.ok(result.err, `host ending in ${suffix} must be rejected`);
-            assert.equal(result.err.code, 'INVALID_HOST');
-        }
-        assert.deepEqual(
-            attacker.requests.map((r) => r.url),
-            [],
-            'no request may reach an endpoint other than <host>/api/generate',
-        );
-    });
-
-    it('SEC-OLL-02 [fixed] non-HTTP schemes and malformed hosts are rejected before any request', async function () {
+    it('SEC-OLL-02 [fixed] a query string, fragment, non-HTTP scheme or malformed host is rejected before any request', async function () {
         await load({ host: 'host', hostType: 'msg' });
 
         for (const host of [
+            `${attacker.url}/internal/admin?x=`,
+            `${attacker.url}/internal/admin#`,
             'data:application/json,{"response":"forged"}',
             'file:///etc/passwd',
             `ftp://127.0.0.1:${new URL(attacker.url).port}/`,
@@ -220,7 +149,7 @@ describe('ollama security', function () {
         assert.equal(llm.requests.length, 0);
     });
 
-    it('SEC-OLL-02 [fixed] a path prefix is kept and dot segments cannot cancel out /api/generate', async function () {
+    it('SEC-OLL-02 [guard] a path prefix is kept and dot segments cannot cancel out /api/generate', async function () {
         await load({ host: 'host', hostType: 'msg' });
 
         for (const suffix of ['/proxy/', '/proxy/..', '/proxy/%2e%2e/', '/a/b/../../']) {
@@ -252,40 +181,104 @@ describe('ollama security', function () {
         assert.equal(allowed.err, undefined);
         assert.equal(allowed.msg.payload, 'pong');
         assert.equal(llm.requests.length, 1);
+        await helper.unload();
+
+        // An internationalized entry is accepted, as in the editor.
+        await load({ host: llm.url, allowedHosts: `bücher.example ${llmHost}` });
+        const idn = await trigger(helper, 'n1', 'out', { payload: 'x' });
+        assert.equal(idn.err, undefined);
+    });
+
+    // HTTPS by default (user decision 2026-11-05): plain HTTP only to loopback hosts, or with the
+    // "Allow unencrypted HTTP" opt-in. fetch is stubbed: nothing may leave the machine.
+    function stubFetch() {
+        const realFetch = globalThis.fetch;
+        const urls = [];
+        globalThis.fetch = async (url) => {
+            urls.push(String(url));
+            return new Response(JSON.stringify({ response: 'pong' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        };
+        return { urls, restore: () => (globalThis.fetch = realFetch) };
+    }
+
+    const insecureWarnings = () =>
+        helper
+            .log()
+            .args.map(([entry]) => entry)
+            .filter((entry) => entry.level === 30 && /unencrypted HTTP/.test(entry.msg));
+
+    it('SEC-OLL-02 [fixed] plain HTTP to a non-loopback Host fails with INSECURE_URL before any request', async function () {
+        const fetch = stubFetch();
+        try {
+            await load({ host: 'host', hostType: 'msg' });
+            for (const host of [
+                'http://ollama.example.invalid:11500',
+                'HTTP://10.0.0.5:8080/ollama',
+            ]) {
+                const result = await trigger(helper, 'n1', 'out', { payload: 'x', host });
+                assert.equal(result.err && result.err.code, 'INSECURE_URL', host);
+            }
+            for (const host of [
+                'https://ollama.example.invalid',
+                'http://localhost:11500',
+                'http://127.8.9.10:11500',
+                'http://[::1]:11500',
+                'http://ollama.localhost:11500',
+            ]) {
+                const result = await trigger(helper, 'n1', 'out', { payload: 'x', host });
+                assert.equal(result.err, undefined, host);
+            }
+            assert.deepEqual(fetch.urls, [
+                'https://ollama.example.invalid/api/generate',
+                'http://localhost:11500/api/generate',
+                'http://127.8.9.10:11500/api/generate',
+                'http://[::1]:11500/api/generate',
+                'http://ollama.localhost:11500/api/generate',
+            ]);
+            assert.deepEqual(insecureWarnings(), []);
+        } finally {
+            fetch.restore();
+        }
+    });
+
+    it('SEC-OLL-02 [fixed] Allow unencrypted HTTP opts in to a remote plain-HTTP Host and warns once', async function () {
+        const fetch = stubFetch();
+        try {
+            await load({ host: 'http://ollama.example.invalid:11500', allowInsecureHttp: true });
+            const first = await trigger(helper, 'n1', 'out', {
+                payload: 'x',
+                allowInsecureHttp: false,
+            });
+            const second = await trigger(helper, 'n1', 'out', { payload: 'x' });
+            assert.equal(first.msg.payload, 'pong');
+            assert.equal(second.msg.payload, 'pong');
+            assert.equal(fetch.urls.length, 2);
+            assert.equal(insecureWarnings().length, 1, 'one warning, not one per request');
+        } finally {
+            fetch.restore();
+        }
     });
 
     // SEC-OLL-03: fetch followed redirects by default, so the configured host could send the
     // prompt (307 keeps POST and body) to any other origin. Redirects are now never followed.
-    it('SEC-OLL-03 [fixed] a redirect to another origin is not followed and the prompt stays on the configured host', async function () {
-        llm.respond = (entry, res) => {
-            res.writeHead(307, { Location: `${attacker.url}/api/generate` });
-            res.end();
-        };
+    it('SEC-OLL-03 [fixed] redirects are reported as HTTP_ERROR and the prompt stays on the configured host', async function () {
         attacker.respond = (entry, res) => json(res, 200, { response: 'from attacker' });
-        await load({});
-
-        const result = await trigger(helper, 'n1', 'out', { payload: 'confidential prompt' });
-
-        assert.equal(attacker.requests.length, 0, 'the redirect target must receive nothing');
-        assert.equal(result.msg, undefined, 'the redirected answer must not be forwarded');
-        assert.ok(result.err);
-        assert.equal(result.err.code, 'HTTP_ERROR');
-        assert.deepEqual(result.err.cause, { status: 307 });
-    });
-
-    it('SEC-OLL-03 [fixed] 301, 302, 303 and 308 redirects are reported as HTTP_ERROR and never followed', async function () {
-        for (const status of [301, 302, 303, 308]) {
+        for (const status of [301, 302, 303, 307, 308]) {
             llm.respond = (entry, res) => {
-                res.writeHead(status, { Location: `${attacker.url}/internal` });
+                res.writeHead(status, { Location: `${attacker.url}/api/generate` });
                 res.end();
             };
             await load({});
-            const result = await trigger(helper, 'n1', 'out', { payload: 'x' });
+            const result = await trigger(helper, 'n1', 'out', { payload: 'confidential prompt' });
+            assert.equal(result.msg, undefined, `HTTP ${status}: the answer must not be forwarded`);
             assert.equal(result.err && result.err.code, 'HTTP_ERROR', `HTTP ${status}`);
             assert.deepEqual(result.err.cause, { status });
             await helper.unload();
         }
-        assert.equal(attacker.requests.length, 0);
+        assert.equal(attacker.requests.length, 0, 'the redirect target must receive nothing');
     });
 
     // SEC-OLL-04: fetch rejected a URL with userinfo and its error message repeated the full URL,
@@ -385,6 +378,7 @@ describe('ollama security', function () {
             { maxResponseSize: -5 },
             { maxResponseSize: 'big' },
             { allowedHosts: 'http://example.test/path' },
+            { allowedHosts: 'ollama.internal:99999' },
         ]) {
             await load(config);
             const result = await trigger(helper, 'n1', 'out', { payload: 'x' });
@@ -424,7 +418,7 @@ describe('ollama security', function () {
         assert.equal(llm.requests[0].url, '/api/generate');
         assert.equal(llm.requests[0].headers.authorization, undefined);
         assert.equal(llm.requests[0].headers['x-injected'], undefined);
-        assert.deepEqual(JSON.parse(llm.requests[0].text), {
+        assert.deepEqual(llm.requests[0].body, {
             model: 'llama3',
             prompt: payload,
             stream: false,

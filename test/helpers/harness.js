@@ -62,20 +62,6 @@ function lastStatusText(result) {
     return last ? last.text : undefined;
 }
 
-// Resolves with the messages a node emits within `ms` (for nodes without an input port).
-function collect(helper, outputId, ms) {
-    const output = helper.getNode(outputId);
-    const messages = [];
-    const onOutput = (msg) => messages.push(msg);
-    output.on('input', onOutput);
-    return new Promise((resolve) =>
-        setTimeout(() => {
-            output.removeListener('input', onOutput);
-            resolve(messages);
-        }, ms),
-    );
-}
-
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-module.exports = { trigger, lastStatusText, collect, delay };
+module.exports = { trigger, lastStatusText, delay };

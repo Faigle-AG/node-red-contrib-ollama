@@ -27,8 +27,7 @@
                 value: 'payload',
                 validate: function (v) {
                     if (!v || v.trim() === '') return false;
-                    var builtInValidator = RED.validators.typedInput('inputPropertyType');
-                    return builtInValidator.call(this, v);
+                    return RED.validators.typedInput('inputPropertyType').call(this, v);
                 },
             },
             inputPropertyType: { value: 'msg' },
@@ -36,12 +35,11 @@
                 value: 'payload',
                 validate: function (v) {
                     if (!v || v.trim() === '') return false;
-                    var builtInValidator = RED.validators.typedInput('outputPropertyType');
-                    return builtInValidator.call(this, v);
+                    return RED.validators.typedInput('outputPropertyType').call(this, v);
                 },
             },
             outputPropertyType: { value: 'msg' },
-            // Request limits: blank uses the default, 0 disables the limit.
+            // Advanced (security review): blank uses the default, 0 disables a limit.
             timeout: {
                 value: 300,
                 validate: function (v) {
@@ -60,16 +58,24 @@
             },
             allowedHosts: {
                 value: '',
+                // The runtime rule: every entry parses as http://<entry> and names no path, query,
+                // fragment or credentials.
                 validate: function (v) {
                     if (v === undefined || v === null || String(v).trim() === '') return true;
                     return String(v)
                         .split(/[\s,]+/)
                         .filter(Boolean)
                         .every(function (entry) {
-                            return /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(:\d{1,5})?$/.test(entry);
+                            if (/[/?#@\\]/.test(entry)) return false;
+                            try {
+                                return Boolean(new URL('http://' + entry).hostname);
+                            } catch (e) {
+                                return false;
+                            }
                         });
                 },
             },
+            allowInsecureHttp: { value: false },
         },
         inputs: 1,
         outputs: 1,
@@ -85,17 +91,6 @@
                     typeField: $('#node-input-' + field + 'Type'),
                 });
             });
-            // A Host read from runtime data lets the message choose the server.
-            function updateHostWarning(type) {
-                var hostType = type || $('#node-input-hostType').val() || 'str';
-                $('#ollama-host-warning').toggle(
-                    ['msg', 'flow', 'global', 'jsonata'].indexOf(hostType) !== -1,
-                );
-            }
-            $('#node-input-host').on('change', function (event, type) {
-                updateHostWarning(type);
-            });
-            updateHostWarning(this.hostType);
             $('#node-input-inputProperty').typedInput({
                 default: 'msg',
                 types: ['msg', 'flow', 'global', 'str', 'jsonata', 'env'],
@@ -106,6 +101,36 @@
                 types: ['msg', 'flow', 'global'],
                 typeField: $('#node-input-outputPropertyType'),
             });
+
+            const $advanced = $('#node-advanced');
+            const $toggle = $('#node-advanced-toggle');
+            function showAdvanced(open) {
+                $advanced.toggle(open);
+                $toggle
+                    .find('i')
+                    .toggleClass('fa-caret-right', !open)
+                    .toggleClass('fa-caret-down', open);
+            }
+            $toggle.on('click', function (e) {
+                e.preventDefault();
+                showAdvanced(!$advanced.is(':visible'));
+            });
+            // Open automatically when an advanced value differs from its default, so non-default
+            // security settings are never hidden.
+            function differs(value, fallback) {
+                return (
+                    value !== undefined &&
+                    value !== null &&
+                    String(value).trim() !== '' &&
+                    String(value) !== String(fallback)
+                );
+            }
+            showAdvanced(
+                differs(this.timeout, 300) ||
+                    differs(this.maxResponseSize, 16) ||
+                    differs(this.allowedHosts, '') ||
+                    this.allowInsecureHttp === true,
+            );
         },
     });
 </script>
@@ -142,24 +167,6 @@
                 </label>
                 <input type="text" id="node-input-model" placeholder="llama3" />
                 <input type="hidden" id="node-input-modelType" />
-            </div>
-            <div class="form-row">
-                <label for="node-input-allowedHosts">
-                    <i class="fa fa-shield"></i>
-                    Allowed hosts
-                </label>
-                <input
-                    type="text"
-                    id="node-input-allowedHosts"
-                    placeholder="any (e.g. localhost:11434, ollama.internal)"
-                />
-            </div>
-            <div class="form-tips" id="ollama-host-warning">
-                <b>Warning:</b>
-                Host is read from runtime data, so a message can choose the server that receives the
-                prompt. Set
-                <b>Allowed hosts</b>
-                to restrict it.
             </div>
         </fieldset>
 
@@ -201,11 +208,13 @@
             </div>
         </fieldset>
 
-        <fieldset class="node-red-fieldset">
-            <legend>
-                <i class="fa fa-tachometer"></i>
-                Limits
-            </legend>
+        <div class="form-row">
+            <a href="#" id="node-advanced-toggle">
+                <i class="fa fa-caret-right"></i>
+                Advanced
+            </a>
+        </div>
+        <div id="node-advanced" style="display: none">
             <div class="form-row">
                 <label for="node-input-timeout">
                     <i class="fa fa-clock-o"></i>
@@ -228,9 +237,24 @@
             </div>
             <div class="form-tips">
                 <code>0</code>
-                disables a limit. Messages cannot change these limits.
+                disables a limit.
             </div>
-        </fieldset>
+            <div class="form-row">
+                <label for="node-input-allowedHosts">
+                    <i class="fa fa-shield"></i>
+                    Allowed hosts
+                </label>
+                <input
+                    type="text"
+                    id="node-input-allowedHosts"
+                    placeholder="any (e.g. localhost:11434, ollama.internal)"
+                />
+            </div>
+            <div class="form-row flex-checkbox-row">
+                <input type="checkbox" id="node-input-allowInsecureHttp" />
+                <label for="node-input-allowInsecureHttp">Allow unencrypted HTTP</label>
+            </div>
+        </div>
     </div>
 </script>
 
@@ -242,13 +266,10 @@ A node to execute prompts against a local Ollama instance.
 ### Properties
 
 - **Host** _string | msg | flow | global | jsonata | env_\
-  The URL to your Ollama API (e.g., `http://localhost:11434`). Only `http:` and `https:` URLs without credentials, query string or fragment are accepted; a path prefix for a reverse proxy is kept. The node posts to `<Host>/api/generate`.
+  The URL to your Ollama API (e.g., `http://localhost:11434`).
 
 - **Model** _string | msg | flow | global | jsonata | env_\
   The name of the downloaded model to use (e.g., `llama3`, `mistral`).
-
-- **Allowed hosts** _text_\
-  Optional comma-separated `host` or `host:port` list. When set, any other resolved Host fails with `HOST_NOT_ALLOWED`. Empty allows any host.
 
 - **Instructions** _string | msg | flow | global | jsonata | env_\
   Text prepended to Source, separated by two newlines. This is a prompt prefix, not a separate system-role message. Existing `promptTemplate` values keep their behavior.
@@ -259,29 +280,23 @@ A node to execute prompts against a local Ollama instance.
 - **Target** _msg | flow | global_\
   The destination property where the AI's response will be written.
 
-- **Timeout (s)** _number_\
-  Deadline for the whole request, including reading the answer. Default `300`; `0` disables it.
-
-- **Max response (MiB)** _number_\
-  Largest accepted response body. Default `16`; `0` disables it.
-
-Messages cannot change Allowed hosts, Timeout or Max response.
-
-**Warning:** with a `msg`, `flow`, `global` or `jsonata` Host, the message data chooses the server that receives the prompt. Use a literal or `env` Host, or set **Allowed hosts**.
-
 ### Errors
 
 Failures go to Catch nodes as `msg.error`, with `msg.error.code` when available; nothing is sent on the output.
 
 - `HOST_MISSING`, `MODEL_MISSING`: incomplete configuration.
-- `INVALID_CONFIGURATION`: an unsupported type or an invalid limit or Allowed hosts entry.
-- `INVALID_HOST`: the resolved Host is not a valid `http:`/`https:` URL, or contains credentials, a query string or a fragment.
-- `HOST_NOT_ALLOWED`: the resolved Host is not in Allowed hosts.
-- `HTTP_ERROR`: Ollama answered with a non-2xx status (`msg.error.cause.status`). Redirects (3xx) are reported this way and never followed. The status shows `API error: <reason>`.
-- `TIMEOUT`: the request did not finish within Timeout.
-- `RESPONSE_TOO_LARGE`: the answer exceeded Max response.
-- Network errors, for example a refused connection, are passed through. Credentials in URLs are redacted from error and status text.
+- `HTTP_ERROR`: Ollama answered with a non-2xx status (`msg.error.cause.status`). The status shows `API error: <reason>`.
+- Network errors, for example a refused connection, are passed through.
 
 Requests still running when the flow is stopped or redeployed are aborted and send nothing.
+
+### Advanced
+
+- **Timeout (s)**: deadline for the whole request, including reading the answer. Default `300`; `0` disables it (`TIMEOUT`).
+- **Max response (MiB)**: largest accepted answer. Default `16`; `0` disables it (`RESPONSE_TOO_LARGE`).
+- **Allowed hosts**: optional `host` or `host:port` list. Any other Host fails with `HOST_NOT_ALLOWED`; empty allows any host.
+- **Allow unencrypted HTTP**: Host must use `https:`; plain `http:` works without this only for loopback hosts (`localhost`, `127.x.x.x`, `::1`). Otherwise the request fails with `INSECURE_URL`.
+
+Messages cannot change these settings. **Warning:** with a `msg`, `flow`, `global` or `jsonata` Host, message data chooses the server that receives the prompt: set **Allowed hosts**. A Host with credentials, a query string or a fragment fails with `INVALID_HOST`, and redirects are reported as `HTTP_ERROR` and never followed.
 </script>
 <!-- @formatter:on -->
