@@ -200,11 +200,14 @@ describe('typed inputs', function () {
             }
 
             for (const type of ['str', 'foo']) {
-                it(`outputProperty of type ${type} fails with the setter's message`, async function () {
+                it(`outputProperty of type ${type} fails as invalid configuration before requesting`, async function () {
                     const n1 = await load({ inputPropertyType: 'msg', outputPropertyType: type });
                     const result = await run(n1, { payload: 'hello' });
-                    assert.equal(result.err.code, undefined);
-                    assert.equal(result.err.message, `Unsupported target property type: ${type}`);
+                    assert.equal(result.err.code, 'INVALID_CONFIGURATION');
+                    assert.match(
+                        result.err.message,
+                        /Target must be a msg, flow or global property/,
+                    );
                     assert.deepEqual(mock.requests, []);
                     assert.deepEqual(evaluations, []);
                 });

@@ -25,6 +25,12 @@ Builds a prompt from **Instructions** and **Source**, posts it to Ollama's `/api
 - **Input:** any message. Source is converted with `String()`: an object becomes `[object Object]` and is not JSON-serialized. With Instructions the prompt is `<Instructions>`, a blank line, then `<Source>`.
 - **Output:** the message with Target set to the answer, normally a string. An empty answer succeeds; an answer without a `response` field writes `undefined`. Model output is not parsed or validated.
 
+**Optional results / migration:** the **Output** fieldset retains `outputProperty/outputPropertyType`.
+Blank, whitespace-only or absent targets disable writes, not the request, forwarding or errors.
+Explicitly select `payload` to retain that layout; the new-node suggestion is not a runtime fallback.
+Unsupported active target types and redundant `msg.` prefixes fail with `INVALID_CONFIGURATION` before requesting the model. Advanced
+settings are grouped separately, with missing limits displayed using their runtime defaults.
+
 | Option       | Default                  | Types                                            | Description                                                                                                                          |
 | ------------ | ------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Name         |                          |                                                  | Node label.                                                                                                                          |
@@ -62,7 +68,7 @@ Failures go to Catch nodes as `msg.error`, with `msg.error.code` where listed; n
 | `TIMEOUT`                       | The request exceeded Timeout.                                                                               |
 | `RESPONSE_TOO_LARGE`            | The answer exceeded Max response.                                                                           |
 
-Network, JSON-parse and typed-property errors are passed through without a code. An unsupported Target type keeps the uncoded message `Unsupported target property type: <type>`.
+Network, JSON-parse and typed-property errors are passed through without a code. An unsupported active Target type fails with `INVALID_CONFIGURATION`.
 
 ## Security
 

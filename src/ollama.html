@@ -34,7 +34,7 @@
             outputProperty: {
                 value: 'payload',
                 validate: function (v) {
-                    if (!v || v.trim() === '') return false;
+                    if (!v || v.trim() === '') return true;
                     return RED.validators.typedInput('outputPropertyType').call(this, v);
                 },
             },
@@ -84,6 +84,13 @@
             return this.name || 'ollama';
         },
         oneditprepare: function () {
+            const defaults = this._def && this._def.defaults;
+            for (const [key, spec] of Object.entries(defaults || {})) {
+                if (this[key] !== undefined && this[key] !== null && this[key] !== '') continue;
+                const input = $('#node-input-' + key);
+                if (typeof spec.value === 'number') input.val(spec.value);
+                if (typeof spec.value === 'boolean') input.prop('checked', spec.value);
+            }
             ['host', 'model', 'promptTemplate'].forEach(function (field) {
                 $('#node-input-' + field).typedInput({
                     default: 'str',
@@ -203,58 +210,70 @@
                     <i class="fa fa-sign-out"></i>
                     Target
                 </label>
-                <input type="text" id="node-input-outputProperty" />
+                <input
+                    type="text"
+                    id="node-input-outputProperty"
+                    placeholder="Empty: no result output"
+                />
                 <input type="hidden" id="node-input-outputPropertyType" />
             </div>
         </fieldset>
 
-        <div class="form-row">
-            <a href="#" id="node-advanced-toggle">
-                <i class="fa fa-caret-right"></i>
-                Advanced
-            </a>
-        </div>
-        <div id="node-advanced" style="display: none">
-            <div class="form-row">
-                <label for="node-input-timeout">
-                    <i class="fa fa-clock-o"></i>
-                    Timeout (s)
-                </label>
-                <input type="number" id="node-input-timeout" min="0" step="any" placeholder="300" />
+        <fieldset class="node-red-fieldset">
+            <legend>
+                <a href="#" id="node-advanced-toggle">
+                    <i class="fa fa-caret-right"></i>
+                    Advanced
+                </a>
+            </legend>
+            <div id="node-advanced" style="display: none">
+                <div class="form-row">
+                    <label for="node-input-timeout">
+                        <i class="fa fa-clock-o"></i>
+                        Timeout (s)
+                    </label>
+                    <input
+                        type="number"
+                        id="node-input-timeout"
+                        min="0"
+                        step="any"
+                        placeholder="300"
+                    />
+                </div>
+                <div class="form-row">
+                    <label for="node-input-maxResponseSize">
+                        <i class="fa fa-download"></i>
+                        Max response (MiB)
+                    </label>
+                    <input
+                        type="number"
+                        id="node-input-maxResponseSize"
+                        min="0"
+                        step="any"
+                        placeholder="16"
+                    />
+                </div>
+                <div class="form-tips">
+                    <code>0</code>
+                    disables a limit.
+                </div>
+                <div class="form-row">
+                    <label for="node-input-allowedHosts">
+                        <i class="fa fa-shield"></i>
+                        Allowed hosts
+                    </label>
+                    <input
+                        type="text"
+                        id="node-input-allowedHosts"
+                        placeholder="any (e.g. localhost:11434, ollama.internal)"
+                    />
+                </div>
+                <div class="form-row flex-checkbox-row">
+                    <input type="checkbox" id="node-input-allowInsecureHttp" />
+                    <label for="node-input-allowInsecureHttp">Allow unencrypted HTTP</label>
+                </div>
             </div>
-            <div class="form-row">
-                <label for="node-input-maxResponseSize">
-                    <i class="fa fa-download"></i>
-                    Max response (MiB)
-                </label>
-                <input
-                    type="number"
-                    id="node-input-maxResponseSize"
-                    min="0"
-                    step="any"
-                    placeholder="16"
-                />
-            </div>
-            <div class="form-tips">
-                <code>0</code>
-                disables a limit.
-            </div>
-            <div class="form-row">
-                <label for="node-input-allowedHosts">
-                    <i class="fa fa-shield"></i>
-                    Allowed hosts
-                </label>
-                <input
-                    type="text"
-                    id="node-input-allowedHosts"
-                    placeholder="any (e.g. localhost:11434, ollama.internal)"
-                />
-            </div>
-            <div class="form-row flex-checkbox-row">
-                <input type="checkbox" id="node-input-allowInsecureHttp" />
-                <label for="node-input-allowInsecureHttp">Allow unencrypted HTTP</label>
-            </div>
-        </div>
+        </fieldset>
     </div>
 </script>
 
@@ -278,7 +297,7 @@ A node to execute prompts against a local Ollama instance.
   The property containing the data to append to your prompt.
 
 - **Target** _msg | flow | global_\
-  The destination property where the AI's response will be written.
+  Optional destination property for the AI response. Empty or unconfigured means the request still runs, but no result is written and incoming message/context data is preserved.
 
 ### Errors
 

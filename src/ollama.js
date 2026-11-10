@@ -30,6 +30,7 @@ function isLoopbackHost(hostname) {
 
 module.exports = function (RED) {
     const { extendNode } = require('@faigle/node-red-runtime-utils')(RED);
+    const { targetValue, validateTarget, writeTarget } = require('./lib/output')(RED);
 
     function createError(message, code, cause) {
         const err = new Error(message);
@@ -199,7 +200,7 @@ module.exports = function (RED) {
         this.promptTemplateType = config.promptTemplateType || 'str';
         this.inputProperty = config.inputProperty;
         this.inputPropertyType = config.inputPropertyType || 'msg';
-        this.outputProperty = config.outputProperty;
+        this.outputProperty = targetValue(config.outputProperty);
         this.outputPropertyType = config.outputPropertyType || 'msg';
         this.timeout = config.timeout;
         this.maxResponseSize = config.maxResponseSize;
@@ -256,9 +257,7 @@ module.exports = function (RED) {
                         'INVALID_CONFIGURATION',
                     );
                 }
-                if (!TYPES.outputProperty.includes(node.outputPropertyType)) {
-                    throw new Error(`Unsupported target property type: ${node.outputPropertyType}`);
-                }
+                validateTarget(node.outputProperty, node.outputPropertyType);
                 timeoutSeconds = readLimit(node.timeout, 'timeout', 'Timeout', 'seconds');
                 const maxBytes = Math.floor(
                     readLimit(node.maxResponseSize, 'maxResponseSize', 'Max response size', 'MiB') *
@@ -333,11 +332,15 @@ module.exports = function (RED) {
                 const data = JSON.parse(text);
                 if (closing) return;
 
-                await node.setTypedProperty(
+                await writeTarget(
+                    node,
                     node.outputProperty,
                     node.outputPropertyType,
                     msg,
                     data.response,
+                    {
+                        isClosing: () => closing,
+                    },
                 );
                 if (closing) return;
 

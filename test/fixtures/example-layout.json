@@ -1,0 +1,108 @@
+{
+    "01 Static prompt.json": {
+        "columns": [80, 260, 480],
+        "nodes": {
+            "dc08934e7e14674b": {
+                "type": "comment",
+                "name": "01 Static prompt",
+                "width": 160,
+                "height": 30,
+                "column": 0
+            },
+            "44f6c829683397d8": {
+                "type": "inject",
+                "name": "1. Ask Ollama",
+                "width": 140,
+                "height": 30,
+                "column": 0
+            },
+            "7745b2ae48ceea2d": {
+                "type": "ollama",
+                "name": "Ask a local model",
+                "width": 180,
+                "height": 30,
+                "column": 1
+            },
+            "e0a5d74541c479af": {
+                "type": "debug",
+                "name": "msg.answer",
+                "width": 140,
+                "height": 30,
+                "column": 2
+            }
+        }
+    },
+    "02 Message source and custom target.json": {
+        "columns": [80, 260, 480],
+        "nodes": {
+            "13517a0bcc7903dd": {
+                "type": "comment",
+                "name": "02 Message source and custom target",
+                "width": 300,
+                "height": 30,
+                "column": 0
+            },
+            "17b60d392ce0d740": {
+                "type": "inject",
+                "name": "1. Ask Ollama",
+                "width": 140,
+                "height": 30,
+                "column": 0
+            },
+            "ae65aa9621e7939d": {
+                "type": "ollama",
+                "name": "Ask a local model",
+                "width": 180,
+                "height": 30,
+                "column": 1
+            },
+            "f2d094214119113c": {
+                "type": "debug",
+                "name": "msg.answer",
+                "width": 140,
+                "height": 30,
+                "column": 2
+            }
+        }
+    },
+    "03 JSONata prompt and flow target.json": {
+        "columns": [80, 260, 480, 720],
+        "nodes": {
+            "bbccd0cf7bfff279": {
+                "type": "comment",
+                "name": "03 JSONata prompt and flow target",
+                "width": 280,
+                "height": 30,
+                "column": 0
+            },
+            "98d82be325d60675": {
+                "type": "inject",
+                "name": "1. Ask Ollama",
+                "width": 140,
+                "height": 30,
+                "column": 0
+            },
+            "5a301a563abb7ff3": {
+                "type": "ollama",
+                "name": "Ask a local model",
+                "width": 180,
+                "height": 30,
+                "column": 1
+            },
+            "0bd55c54f1e9f9bb": {
+                "type": "change",
+                "name": "Read flow.lastAnswer",
+                "width": 200,
+                "height": 30,
+                "column": 2
+            },
+            "88a2063bd6a0b4b2": {
+                "type": "debug",
+                "name": "msg.answer",
+                "width": 140,
+                "height": 30,
+                "column": 3
+            }
+        }
+    }
+}

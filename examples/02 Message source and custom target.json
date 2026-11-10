@@ -4,7 +4,7 @@
         "type": "comment",
         "name": "02 Message source and custom target",
         "info": "Prerequisite: Ollama at http://localhost:11434 with llama3.2 installed (ollama pull llama3.2). Edit Host and Model if different; containers may need the host/service name instead of localhost. Deploy and click Inject. One request per click; generated text is not deterministic. The Instructions field prefixes the prompt; it is not a separate system-role message.",
-        "x": 220,
+        "x": 230,
         "y": 40,
         "wires": []
     },
@@ -24,13 +24,9 @@
         "once": false,
         "onceDelay": 0.1,
         "topic": "",
-        "x": 160,
-        "y": 120,
-        "wires": [
-            [
-                "ae65aa9621e7939d"
-            ]
-        ]
+        "x": 150,
+        "y": 80,
+        "wires": [["ae65aa9621e7939d"]]
     },
     {
         "id": "ae65aa9621e7939d",
@@ -43,13 +39,11 @@
         "inputPropertyType": "msg",
         "outputProperty": "answer",
         "outputPropertyType": "msg",
-        "x": 440,
-        "y": 120,
-        "wires": [
-            [
-                "f2d094214119113c"
-            ]
-        ]
+        "x": 350,
+        "y": 80,
+        "wires": [["f2d094214119113c"]],
+        "timeout": 300,
+        "maxResponseSize": 16
     },
     {
         "id": "f2d094214119113c",
@@ -61,8 +55,8 @@
         "tostatus": false,
         "complete": "answer",
         "targetType": "msg",
-        "x": 1000,
-        "y": 120,
+        "x": 550,
+        "y": 80,
         "wires": []
     }
 ]

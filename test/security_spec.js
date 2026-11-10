@@ -477,7 +477,12 @@ describe('ollama security', function () {
         const required = [...source.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map(
             (m) => m[1],
         );
-        assert.deepEqual(required, ['@faigle/node-red-runtime-utils']);
+        assert.deepEqual(required, ['@faigle/node-red-runtime-utils', './lib/output']);
+        const outputHelper = fs.readFileSync(path.join(__dirname, '../src/lib/output.js'), 'utf8');
+        assert.doesNotMatch(
+            outputHelper,
+            /\brequire\s*\(|\bimport\s*\(|\bfetch\s*\(|XMLHttpRequest/,
+        );
         const editor = fs.readFileSync(path.join(__dirname, '../src/ollama.html'), 'utf8');
         assert.doesNotMatch(editor, /\$\.(ajax|get|post|getJSON)\s*\(|fetch\s*\(|XMLHttpRequest/);
     });
